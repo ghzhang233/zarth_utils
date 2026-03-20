@@ -5,6 +5,7 @@ import logging
 import platform
 import shutil
 import stat
+import subprocess
 from json import JSONDecodeError
 
 import git
@@ -34,6 +35,10 @@ class Recorder:
         :type path_record: str
         :param config: a record to be initialize with, usually the config in practice
         """
+        # Check git state first, before creating any files
+        if use_git:
+            self._check_git_state()
+
         self.__ending = False
         self.__record = dict()
         self.use_wandb = use_wandb
@@ -62,23 +67,65 @@ class Recorder:
         self.__setitem__("meta_data.args", " ".join(sys.argv))
         self.__setitem__("meta_data.run_dir", os.getcwd())
         self.__setitem__("meta_data.start_time", get_datetime())
-
         if use_git:
-            repo = git.Repo(path=os.getcwd())
-            assert not repo.is_dirty()
-            self.__setitem__("meta_data." + "git_commit", repo.head.object.hexsha)
+            self.__setitem__("meta_data.git_commit", self.__git_commit)
 
-        self.path_requirement = "%s.env.yml" % path_record
-        if os.path.exists(self.path_requirement):
-            shutil.move(
-                self.path_requirement,
-                self.path_requirement + ".mv.%s" % get_random_time_stamp(),
+        self.path_requirement = "%s.env" % path_record
+        self._export_environment()
+
+    def _check_git_state(self):
+        """Assert the repo is clean and stash the commit hash for later recording."""
+        repo = git.Repo(path=os.getcwd(), search_parent_directories=True)
+        dirty = repo.is_dirty()
+        untracked = repo.untracked_files
+        if dirty or untracked:
+            msgs = []
+            if dirty:
+                changed = [i.a_path for i in repo.index.diff(None)]
+                staged = [i.a_path for i in repo.index.diff("HEAD")]
+                msgs.append("Modified files: %s" % (changed + staged))
+            if untracked:
+                msgs.append("Untracked files: %s" % untracked)
+            raise RuntimeError(
+                "Git repo is not clean. Commit or stash all changes before running.\n"
+                + "\n".join(msgs)
             )
-        dir_conda = os.path.dirname(
-            os.path.dirname(os.path.dirname(os.path.dirname(sys.executable)))
-        )
-        path_conda = os.path.join(dir_conda, "condabin", "conda")
-        os.system("%s env export --file %s" % (path_conda, self.path_requirement))
+        self.__git_commit = repo.head.object.hexsha
+
+    def _export_environment(self):
+        """Export the full Python environment for reproducibility."""
+        # Move aside existing files from previous runs
+        for suffix in (".yml", ".txt"):
+            path = self.path_requirement + suffix
+            if os.path.exists(path):
+                shutil.move(path, path + ".mv.%s" % get_random_time_stamp())
+
+        path_conda = shutil.which("conda")
+        if path_conda:
+            env_name = os.path.basename(sys.prefix)
+            self.path_requirement += ".yml"
+            try:
+                subprocess.run(
+                    [path_conda, "env", "export", "--name", env_name,
+                     "--file", self.path_requirement],
+                    check=True, capture_output=True,
+                )
+                return
+            except (subprocess.CalledProcessError, OSError) as e:
+                logging.warning("conda env export failed: %s", e)
+                self.path_requirement = self.path_requirement[:-4]
+
+        # Only used when conda is genuinely unavailable (pure pip/venv setup)
+        self.path_requirement += ".txt"
+        try:
+            result = subprocess.run(
+                [sys.executable, "-m", "pip", "freeze"],
+                capture_output=True, text=True, check=True,
+            )
+            with open(self.path_requirement, "w", encoding="utf-8") as f:
+                f.write(result.stdout)
+        except (subprocess.CalledProcessError, OSError) as e:
+            logging.warning("pip freeze failed: %s. Environment not recorded.", e)
 
     def write_record(self, line):
         """
@@ -281,6 +328,8 @@ def collect_dead_results(dir_results):
                 result, ended = load_result(os.path.join(path_file))
                 if not ended:
                     data.append(pd.DataFrame(pd.Series(result)).transpose())
+    if len(data) == 0:
+        return None
     data = pd.concat(data, axis=0)
     return data
 
