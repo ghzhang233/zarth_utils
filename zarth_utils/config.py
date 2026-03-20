@@ -19,15 +19,15 @@ dir_configs = os.path.join(os.getcwd(), "configs")
 
 
 def smart_load(path_file):
-    if path_file.endswith("json"):
-        return json.load(open(path_file, "r", encoding="utf-8"))
-    elif path_file.endswith("yaml") or path_file.endswith("yml"):
-        return yaml.safe_load(open(path_file, "r", encoding="utf-8"))
-    else:
-        logging.warning(
-            "Un-identified file type. It will be processed as json by default."
-        )
-        return json.load(open(path_file, "r", encoding="utf-8"))
+    with open(path_file, "r", encoding="utf-8") as f:
+        if path_file.endswith("yaml") or path_file.endswith("yml"):
+            return yaml.safe_load(f)
+        else:
+            if not path_file.endswith("json"):
+                logging.warning(
+                    "Un-identified file type. It will be processed as json by default."
+                )
+            return json.load(f)
 
 
 class NestedDict(dict):
@@ -46,8 +46,9 @@ class NestedDict(dict):
         """
         super(NestedDict, self).__init__(*args, **kwargs)
         for k in dict.keys(self):
-            if type(k) is dict:
-                dict.__setitem__(self, k, NestedDict(k))
+            v = dict.__getitem__(self, k)
+            if type(v) is dict:
+                dict.__setitem__(self, k, NestedDict(v))
 
     def __getattr__(self, item):
         return self[item]
@@ -206,9 +207,10 @@ class Config(NestedDict):
                         default=None,
                     )
                 elif type(value_param) is list:
+                    elem_type = type(value_param[0]) if len(value_param) > 0 else str
                     parser.add_argument(
                         "--%s" % name_param,
-                        type=type(value_param[0]),
+                        type=elem_type,
                         nargs="+",
                         default=None,
                     )
@@ -275,29 +277,29 @@ def are_configs_same(config_a, config_b, ignored_keys=("load_epoch",)):
     """
     config_a, config_b = config_a.to_dict(), config_b.to_dict()
 
-    # make sure config A is always equal or longer than config B
-    if len(config_a.keys()) < len(config_b.keys()):
-        swap_var = config_a
-        config_a = config_b
-        config_b = swap_var
+    keys_a = set(config_a.keys())
+    keys_b = set(config_b.keys())
 
-    if len(config_a.keys() - config_b.keys()) > 1:
+    # make sure keys_a is always equal or larger than keys_b
+    if len(keys_a) < len(keys_b):
+        config_a, config_b = config_b, config_a
+        keys_a, keys_b = keys_b, keys_a
+
+    extra_keys = keys_a - keys_b
+    if len(extra_keys) > 1:
         logging.error(
             "Different config numbers: %d (Existing) : %d (New)!"
-            % (len(config_a.keys()), len(config_b.keys()))
+            % (len(keys_a), len(keys_b))
         )
         return False
-    elif (
-        len(config_a.keys() - config_b.keys()) == 1
-        and (config_a.keys() - config_b.keys())[0] != "config_file"
-    ):
+    elif len(extra_keys) == 1 and list(extra_keys)[0] != "config_file":
         logging.error(
             "Different config numbers: %d (Existing) : %d (New)!"
-            % (len(config_a.keys()), len(config_b.keys()))
+            % (len(keys_a), len(keys_b))
         )
         return False
     else:
-        for i in config_a.keys() & config_b.keys():
+        for i in keys_a & keys_b:
             _ai = tuple(config_a[i]) if type(config_a[i]) == list else config_a[i]
             _bi = tuple(config_b[i]) if type(config_b[i]) == list else config_b[i]
             if _ai != _bi and i not in ignored_keys:
