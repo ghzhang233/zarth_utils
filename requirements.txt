@@ -7,5 +7,4 @@ gitpython
 ipython
 wandb
 scikit-learn
-gitpython
-ipython
+pyyaml

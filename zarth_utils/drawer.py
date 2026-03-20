@@ -6,7 +6,6 @@ from matplotlib.pyplot import figure
 from .general_utils import get_random_time_stamp, makedir_if_not_exist
 
 dir_figures = os.path.join(os.getcwd(), "figures")
-makedir_if_not_exist(dir_figures)
 
 
 class Drawer:
@@ -141,12 +140,12 @@ class Drawer:
 
         format_generator = self.get_format(use_marker)
         for i, yi in enumerate(y):
-            if type(x[0]) in (list, np.ndarray):
-                assert len(x) == len(y)
+            if len(x) == len(y) and type(x[0]) in (list, np.ndarray):
                 xi = x[i]
-            else:
-                assert len(x) == len(y[0])
+            elif len(x) == len(y[0]) and type(x[0]) not in (list, np.ndarray):
                 xi = x
+            else:
+                raise ValueError("x shape does not match y: len(x)=%d, len(y)=%d" % (len(x), len(y)))
 
             if smooth != 0:
                 yi_smoothed = []
@@ -200,6 +199,7 @@ class Drawer:
         """
         if fname is None:
             fname = get_random_time_stamp()
+        makedir_if_not_exist(dir_figures)
         self.figure.savefig(os.path.join(dir_figures, fname), bbox_inches="tight")
 
     def clear(self):

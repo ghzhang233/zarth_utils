@@ -1,9 +1,14 @@
 import re
 import string
-from nltk.tokenize import word_tokenize
-from nltk.corpus import stopwords
-from nltk.stem import PorterStemmer
-from nltk.stem import WordNetLemmatizer
+import logging
+
+try:
+    from nltk.tokenize import word_tokenize
+    from nltk.corpus import stopwords
+    from nltk.stem import PorterStemmer
+    from nltk.stem import WordNetLemmatizer
+except ModuleNotFoundError:
+    logging.warning("NLTK not installed!")
 
 
 def process_sentence(

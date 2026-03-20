@@ -142,20 +142,22 @@ class TestCollectDeadResults(TestCase):
 
 
 class TestGitRecording(TestCase):
-    def test_git_state_recorded(self):
-        """When use_git=True in a git repo, git state should be recorded."""
+    def _make_clean_repo(self):
+        """Create a temp dir with a clean git repo and return (tmpdir, repo)."""
         tmpdir = tempfile.mkdtemp()
-        try:
-            import git
-            # Create a temporary git repo
-            repo = git.Repo.init(tmpdir)
-            # Create a file and commit it
-            test_file = os.path.join(tmpdir, "test.txt")
-            with open(test_file, "w") as f:
-                f.write("hello")
-            repo.index.add(["test.txt"])
-            repo.index.commit("initial commit")
+        import git
+        repo = git.Repo.init(tmpdir)
+        test_file = os.path.join(tmpdir, "test.txt")
+        with open(test_file, "w") as f:
+            f.write("hello")
+        repo.index.add(["test.txt"])
+        repo.index.commit("initial commit")
+        return tmpdir, repo
 
+    def test_clean_repo_records_commit(self):
+        """Clean repo should record commit hash."""
+        tmpdir, repo = self._make_clean_repo()
+        try:
             path_record = os.path.join(tmpdir, "test_run")
             old_cwd = os.getcwd()
             os.chdir(tmpdir)
@@ -167,58 +169,35 @@ class TestGitRecording(TestCase):
 
             result, _ = load_result(path_record + ".result")
             self.assertIn("meta_data.git_commit", result)
-            self.assertFalse(result["meta_data.git_is_dirty"])
-            # The recorder's own temp file may appear as untracked
-            self.assertIsInstance(result["meta_data.git_untracked_files"], list)
+            self.assertEqual(result["meta_data.git_commit"], repo.head.object.hexsha)
         finally:
             shutil.rmtree(tmpdir)
 
-    def test_git_dirty_state(self):
-        """Dirty repo should be recorded (not crash)."""
-        tmpdir = tempfile.mkdtemp()
+    def test_dirty_repo_raises(self):
+        """Dirty repo (modified tracked files) should raise RuntimeError."""
+        tmpdir, repo = self._make_clean_repo()
         try:
-            import git
-            repo = git.Repo.init(tmpdir)
-            test_file = os.path.join(tmpdir, "test.txt")
-            with open(test_file, "w") as f:
-                f.write("hello")
-            repo.index.add(["test.txt"])
-            repo.index.commit("initial commit")
-
-            # Make the repo dirty
-            with open(test_file, "w") as f:
+            # Make it dirty
+            with open(os.path.join(tmpdir, "test.txt"), "w") as f:
                 f.write("modified")
 
             path_record = os.path.join(tmpdir, "test_run")
             old_cwd = os.getcwd()
             os.chdir(tmpdir)
             try:
-                recorder = Recorder(path_record, use_git=True)
-                recorder.end_recording()
+                with self.assertRaises(RuntimeError) as ctx:
+                    Recorder(path_record, use_git=True)
+                self.assertIn("not clean", str(ctx.exception))
+                self.assertIn("Modified files", str(ctx.exception))
             finally:
                 os.chdir(old_cwd)
-
-            result, _ = load_result(path_record + ".result")
-            self.assertIn("meta_data.git_commit", result)
-            self.assertTrue(result["meta_data.git_is_dirty"])
-            self.assertIn("meta_data.git_diff", result)
-            self.assertIn("meta_data.git_changed_files", result)
         finally:
             shutil.rmtree(tmpdir)
 
-    def test_git_untracked_files(self):
-        """Untracked files should be recorded."""
-        tmpdir = tempfile.mkdtemp()
+    def test_untracked_files_raises(self):
+        """Untracked files should raise RuntimeError."""
+        tmpdir, repo = self._make_clean_repo()
         try:
-            import git
-            repo = git.Repo.init(tmpdir)
-            test_file = os.path.join(tmpdir, "test.txt")
-            with open(test_file, "w") as f:
-                f.write("hello")
-            repo.index.add(["test.txt"])
-            repo.index.commit("initial commit")
-
-            # Create an untracked file
             with open(os.path.join(tmpdir, "new_file.py"), "w") as f:
                 f.write("# new")
 
@@ -226,13 +205,34 @@ class TestGitRecording(TestCase):
             old_cwd = os.getcwd()
             os.chdir(tmpdir)
             try:
-                recorder = Recorder(path_record, use_git=True)
+                with self.assertRaises(RuntimeError) as ctx:
+                    Recorder(path_record, use_git=True)
+                self.assertIn("not clean", str(ctx.exception))
+                self.assertIn("Untracked files", str(ctx.exception))
+            finally:
+                os.chdir(old_cwd)
+        finally:
+            shutil.rmtree(tmpdir)
+
+    def test_use_git_false_skips_check(self):
+        """use_git=False should skip git checks entirely."""
+        tmpdir, repo = self._make_clean_repo()
+        try:
+            # Make it dirty
+            with open(os.path.join(tmpdir, "test.txt"), "w") as f:
+                f.write("modified")
+
+            path_record = os.path.join(tmpdir, "test_run")
+            old_cwd = os.getcwd()
+            os.chdir(tmpdir)
+            try:
+                # Should not raise
+                recorder = Recorder(path_record, use_git=False)
                 recorder.end_recording()
             finally:
                 os.chdir(old_cwd)
 
             result, _ = load_result(path_record + ".result")
-            self.assertFalse(result["meta_data.git_is_dirty"])
-            self.assertIn("new_file.py", result["meta_data.git_untracked_files"])
+            self.assertNotIn("meta_data.git_commit", result)
         finally:
             shutil.rmtree(tmpdir)

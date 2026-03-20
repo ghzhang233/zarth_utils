@@ -197,7 +197,7 @@ class EarlyStoppingManager:
             return -1
 
     def get_best_score(self):
-        return self.best_epoch * self._sign()
+        return self.best_score * self._sign()
 
     def __call__(self, score, epoch=None, **kwargs):
         assert self.no_improvement < self.max_no_improvement, "Should Be Stopped!"
@@ -301,12 +301,15 @@ class DataloaderWrapper:
 
 def random_split(n, ratio=(0.8, 0.1, 0.1), seed=0):
     set_random_seed(seed)
-    assert sum(ratio) == 1.0
+    assert abs(sum(ratio) - 1.0) < 1e-9
     ret = []
     order = np.random.permutation(n)
     s = 0
-    for r in ratio:
-        e = s + int(r * n)
-        ret.append(order[s:e])
-        s = e
+    for i, r in enumerate(ratio):
+        if i == len(ratio) - 1:
+            ret.append(order[s:])
+        else:
+            e = s + int(r * n)
+            ret.append(order[s:e])
+            s = e
     return ret
