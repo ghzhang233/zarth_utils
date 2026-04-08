@@ -158,12 +158,12 @@ class Recorder:
         self.write_record(json.dumps({key: value}))
 
     def add(self, key, value, epoch=None, step=None):
+        if self.use_wandb:
+            wandb.log({key: value}, step=step or epoch)
         if step is not None:
             key = "step_%d-%s" % (step, key)
         if epoch is not None:
             key = "epoch_%d-%s" % (epoch, key)
-        if self.use_wandb:
-            wandb.log({key: value})
         self.__setitem__(key, value)
         return key, value
 
@@ -202,6 +202,9 @@ class Recorder:
 
         shutil.move(self.path_temp_record, self.path_record)
         os.chmod(self.path_record, stat.S_IREAD)
+
+        if self.use_wandb:
+            wandb.finish()
 
     def dump(self, path_dump):
         """
