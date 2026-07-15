@@ -4,7 +4,17 @@ import tempfile
 import shutil
 from unittest import TestCase
 
-from zarth_utils.recorder import Recorder, load_result, collect_dead_results
+import pandas as pd
+
+from zarth_utils.recorder import (
+    Recorder,
+    collect_dead_results,
+    collect_results,
+    get_recorded_metrics,
+    get_trajectory,
+    load_result,
+    simple_read_results_pipeline,
+)
 
 
 class TestRecorder(TestCase):
@@ -62,6 +72,7 @@ class TestRecorder(TestCase):
 
     def test_config_recorded(self):
         from zarth_utils.config import Config
+
         config = Config(
             default_config_dict={"lr": 0.01, "epochs": 10},
             use_argparse=False,
@@ -141,11 +152,97 @@ class TestCollectDeadResults(TestCase):
             shutil.rmtree(tmpdir)
 
 
+class TestCollectResults(TestCase):
+    def test_relative_and_absolute_paths_do_not_duplicate_records(self):
+        with tempfile.TemporaryDirectory(dir=os.getcwd()) as tmpdir:
+            path = os.path.join(tmpdir, "run.result")
+            with open(path, "w", encoding="utf-8") as fout:
+                fout.write(json.dumps({"score": 1.0}) + "\n")
+                fout.write("$END$\n")
+
+            relative_dir = os.path.relpath(tmpdir)
+            first = collect_results(relative_dir)
+            second = collect_results(os.path.abspath(tmpdir))
+
+            self.assertEqual(len(first), 1)
+            self.assertEqual(len(second), 1)
+            self.assertEqual(second.iloc[0]["path"], os.path.realpath(path))
+
+
+class TestGetTrajectory(TestCase):
+    def test_accepts_zero_based_epochs(self):
+        data = pd.DataFrame(
+            {"epoch_0-loss": [3.0], "epoch_1-loss": [2.0], "epoch_2-loss": [1.0]}
+        )
+        self.assertEqual(get_trajectory(data, "loss"), ([0, 1, 2], [3.0, 2.0, 1.0]))
+
+    def test_accepts_one_based_epochs(self):
+        data = pd.DataFrame(
+            {"epoch_1-loss": [3.0], "epoch_2-loss": [2.0], "epoch_3-loss": [1.0]}
+        )
+        self.assertEqual(get_trajectory(data, "loss"), ([1, 2, 3], [3.0, 2.0, 1.0]))
+
+    def test_rejects_gaps(self):
+        data = pd.DataFrame({"epoch_1-loss": [3.0], "epoch_3-loss": [1.0]})
+        with self.assertRaises(AssertionError):
+            get_trajectory(data, "loss")
+
+    def test_ignores_later_epochs_from_other_metrics(self):
+        data = pd.DataFrame(
+            {
+                "epoch_0-loss": [3.0],
+                "epoch_1-loss": [2.0],
+                "epoch_2-loss": [1.0],
+                "epoch_0-accuracy": [0.4],
+                "epoch_1-accuracy": [0.5],
+                "epoch_2-accuracy": [0.6],
+                "epoch_3-accuracy": [0.7],
+            }
+        )
+        self.assertEqual(get_trajectory(data, "loss"), ([0, 1, 2], [3.0, 2.0, 1.0]))
+
+    def test_does_not_match_hyphenated_metric_suffix(self):
+        data = pd.DataFrame(
+            {
+                "epoch_0-loss": [3.0],
+                "epoch_1-loss": [2.0],
+                "epoch_0-validation-loss": [1.5],
+                "epoch_1-validation-loss": [1.0],
+            }
+        )
+        self.assertEqual(get_trajectory(data, "loss"), ([0, 1], [3.0, 2.0]))
+
+
+class TestGetRecordedMetrics(TestCase):
+    def test_supports_one_based_epochs_and_hyphenated_names(self):
+        data = pd.DataFrame({"epoch_1-loss": [2.0], "epoch_2-validation-loss": [1.0]})
+        self.assertEqual(get_recorded_metrics(data), {"loss", "validation-loss"})
+
+
+class TestSimpleReadResultsPipeline(TestCase):
+    def test_aggregates_without_group_columns(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for index, score in enumerate((1.0, 3.0)):
+                path = os.path.join(tmpdir, "%d.result" % index)
+                with open(path, "w", encoding="utf-8") as fout:
+                    fout.write(json.dumps({"score": score}) + "\n")
+                    fout.write("$END$\n")
+
+            _, _, grouped = simple_read_results_pipeline(
+                tmpdir, columns4show=["score"], columns4group=[]
+            )
+
+            self.assertEqual(len(grouped), 1)
+            self.assertEqual(grouped.iloc[0]["score"], 2.0)
+            self.assertEqual(grouped.iloc[0]["score_count"], 2)
+
+
 class TestGitRecording(TestCase):
     def _make_clean_repo(self):
         """Create a temp dir with a clean git repo and return (tmpdir, repo)."""
         tmpdir = tempfile.mkdtemp()
         import git
+
         repo = git.Repo.init(tmpdir)
         test_file = os.path.join(tmpdir, "test.txt")
         with open(test_file, "w") as f:

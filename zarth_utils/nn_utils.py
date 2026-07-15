@@ -10,12 +10,12 @@ from .logger import logging_info
 
 try:
     import tensorflow as tf
-except ModuleNotFoundError as err:
+except ModuleNotFoundError:
     logging.warning("Tensorflow not installed!")
 
 try:
     import torch
-except ModuleNotFoundError as err:
+except ModuleNotFoundError:
     logging.warning("Pytorch not installed!")
 
 try:
@@ -27,7 +27,7 @@ try:
         f1_score,
         precision_score,
     )
-except ModuleNotFoundError as err:
+except ModuleNotFoundError:
     logging.warning("Scikit-learn not installed!")
 
 
@@ -50,6 +50,9 @@ def set_random_seed(seed, deterministic=False, no_torch=False, no_tf=True):
         if deterministic:
             torch.backends.cudnn.benchmark = False
             torch.backends.cudnn.deterministic = True
+            torch.use_deterministic_algorithms(True)
+            # Required for deterministic CUDA matmul (CUDA >= 10.2).
+            os.environ["CUBLAS_WORKSPACE_CONFIG"] = ":4096:8"
     if not no_tf:
         tf.random.set_seed(seed)
 
@@ -58,15 +61,11 @@ def to_categorical(y, num_classes=None, dtype="float32"):
     """
     Converts a class vector (integers) to binary class matrix.
     E.g. for use with `categorical_crossentropy`.
-    Args:
-        y: Array-like with class values to be converted into a matrix
-            (integers from 0 to `num_classes - 1`).
-        num_classes: Total number of classes. If `None`, this would be inferred
-          as `max(y) + 1`.
-        dtype: The data type expected by the input. Default: `'float32'`.
-    Returns:
-        A binary matrix representation of the input. The class axis is placed
-        last.
+
+    :param y: Array-like class values, from 0 to ``num_classes - 1``.
+    :param num_classes: Total number of classes. If None, infer ``max(y) + 1``.
+    :param dtype: The output data type.
+    :return: A binary matrix with the class axis placed last.
     """
     y = np.array(y, dtype="int")
     input_shape = y.shape
@@ -114,8 +113,16 @@ def get_classical_metrics(y_true, y_pred, y_prob, sample_weight=None):
     )
 
     if num_classes == 2:
+        # The whole binary block (TNR/FPR/FNR/TPR ordering and PO1 below) assumes
+        # labels are exactly {0, 1}. Fail loudly on any other label so we never
+        # silently drop a class (labels=[0, 1] would omit e.g. class 2).
+        present = set(np.unique(y_true)) | set(np.unique(y_pred))
+        if not present <= {0, 1}:
+            raise ValueError(
+                "Binary metrics assume labels in {0, 1}; got %s" % sorted(present)
+            )
         ret["TNR"], ret["FPR"], ret["FNR"], ret["TPR"] = confusion_matrix(
-            y_true, y_pred, normalize="true", sample_weight=sample_weight
+            y_true, y_pred, labels=[0, 1], normalize="true", sample_weight=sample_weight
         ).ravel()
         ret["Precision"] = precision_score(y_true, y_pred, sample_weight=sample_weight)
         ret["F1"] = f1_score(y_true=y_true, y_pred=y_pred, sample_weight=sample_weight)
@@ -143,7 +150,7 @@ def to_device(_v, device):
     if _v is None:
         return _v
     if type(_v) in [tuple, list]:
-        return [to_device(i, device) for i in _v]
+        return type(_v)(to_device(i, device) for i in _v)
     else:
         return _v.to(device)
 
@@ -156,7 +163,7 @@ def torch_save(obj, f, **kwargs):
     :type f: str
     :param kwargs: parameters to torch.save
     """
-    assert type(f) == str
+    assert type(f) is str
     if os.path.exists(f):
         raise ValueError
     torch.save(obj=obj, f=f, **kwargs)
@@ -168,7 +175,7 @@ def save_checkpoint(path_save, **kwargs):
 
 
 def load_checkpoint(path_load, **kwargs):
-    checkpoint = torch.load(path_load)
+    checkpoint = torch.load(path_load, map_location="cpu")
     for k in kwargs:
         assert k in checkpoint.keys()
         kwargs[k].load_state_dict(checkpoint[k])
@@ -212,7 +219,7 @@ class EarlyStoppingManager:
             if self.no_improvement == self.max_no_improvement:
                 logging_info(
                     "Early Stop at Epoch %d with Score %.3lf."
-                    % (self.best_epoch, self.get_best_score() * self._sign())
+                    % (self.best_epoch, self.get_best_score())
                 )
                 return True
 
@@ -236,8 +243,8 @@ class EarlyStoppingManager:
 def get_all_paths(path_exp, phase=None, add_time_stamp=True):
     """
     :param path_exp: the path to the experiment, all files will be saved under this path
-    :param phase: what you are doing right now, e.g., "train" or "eval", or you could leave it blank and a random name
-    would be assigned
+    :param phase: the current phase, such as "train" or "eval"; when omitted,
+        a random name is assigned
     :param add_time_stamp: whether add a time stamp under phase (if provided)
     :return: a dict containing all paths
     """

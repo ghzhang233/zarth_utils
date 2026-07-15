@@ -1,19 +1,16 @@
+import os
+import tempfile
 from unittest import TestCase
+
 from zarth_utils.config import Config, NestedDict, are_configs_same
 
 
 class TestNestedDict(TestCase):
     def test_basic_access(self):
-        config = Config(default_config_dict={
-            "a": "a",
-            "b": {
-                "c": "c",
-                "d": "d",
-                "e": {
-                    "f": "f"
-                }
-            }
-        }, use_argparse=False)
+        config = Config(
+            default_config_dict={"a": "a", "b": {"c": "c", "d": "d", "e": {"f": "f"}}},
+            use_argparse=False,
+        )
         config.a = "A"
         config["b.c"] = "X"
         config.b.c = "Y"
@@ -47,7 +44,9 @@ class TestNestedDict(TestCase):
         """Deeply nested plain dicts should also be converted."""
         nd = NestedDict({"x": {"y": {"z": 42}}})
         self.assertIsInstance(dict.__getitem__(nd, "x"), NestedDict)
-        self.assertIsInstance(dict.__getitem__(dict.__getitem__(nd, "x"), "y"), NestedDict)
+        self.assertIsInstance(
+            dict.__getitem__(dict.__getitem__(nd, "x"), "y"), NestedDict
+        )
         self.assertEqual(nd.x.y.z, 42)
 
     def test_get_missing_key(self):
@@ -69,6 +68,12 @@ class TestNestedDict(TestCase):
         self.assertEqual(nd.b.c, 2)
         self.assertEqual(nd["b.c"], 2)
 
+    def test_update_preserves_empty_nested_dict(self):
+        nd = NestedDict()
+        nd.update({"section": {}})
+        self.assertIsInstance(nd.section, NestedDict)
+        self.assertEqual(nd.to_dict(), {"section": {}})
+
 
 class TestConfig(TestCase):
     def test_config_defaults(self):
@@ -89,7 +94,6 @@ class TestConfig(TestCase):
         self.assertEqual(config.layers, [])
 
     def test_config_dump_and_load(self, tmp_path=None):
-        import tempfile, os
         config = Config(
             default_config_dict={"a": 1, "b": {"c": "hello"}},
             use_argparse=False,
@@ -114,7 +118,9 @@ class TestAreConfigsSame(TestCase):
 
     def test_extra_config_file_key(self):
         """One config having an extra 'config_file' key should still be considered same."""
-        a = Config(default_config_dict={"x": 1, "config_file": "f.json"}, use_argparse=False)
+        a = Config(
+            default_config_dict={"x": 1, "config_file": "f.json"}, use_argparse=False
+        )
         b = Config(default_config_dict={"x": 1}, use_argparse=False)
         self.assertTrue(are_configs_same(a, b))
 
@@ -136,4 +142,14 @@ class TestAreConfigsSame(TestCase):
     def test_list_values(self):
         a = Config(default_config_dict={"layers": [1, 2, 3]}, use_argparse=False)
         b = Config(default_config_dict={"layers": [1, 2, 3]}, use_argparse=False)
+        self.assertTrue(are_configs_same(a, b))
+
+    def test_empty_mapping_is_not_the_same_as_missing_key(self):
+        a = Config(default_config_dict={"empty": {}}, use_argparse=False)
+        b = Config(default_config_dict={}, use_argparse=False)
+        self.assertFalse(are_configs_same(a, b))
+
+    def test_matching_empty_mappings_are_the_same(self):
+        a = Config(default_config_dict={"nested": {"empty": {}}}, use_argparse=False)
+        b = Config(default_config_dict={"nested": {"empty": {}}}, use_argparse=False)
         self.assertTrue(are_configs_same(a, b))

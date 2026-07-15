@@ -10,9 +10,9 @@ from .logger import logging_info
 
 try:
     import wandb
-except ModuleNotFoundError as err:
+except ModuleNotFoundError:
     logging.warning("WandB not installed!")
-except TypeError as err:
+except TypeError:
     logging.warning("WandB not properly installed!")
 
 dir_configs = os.path.join(os.getcwd(), "configs")
@@ -51,7 +51,12 @@ class NestedDict(dict):
                 dict.__setitem__(self, k, NestedDict(v))
 
     def __getattr__(self, item):
-        return self[item]
+        try:
+            return self[item]
+        except KeyError:
+            # getattr / hasattr / deepcopy / pickle expect AttributeError, not
+            # KeyError, for missing attributes.
+            raise AttributeError(item)
 
     def __getstate__(self):
         return self
@@ -71,6 +76,10 @@ class NestedDict(dict):
         for i in range(len(key_list)):
             key = key_list[i]
             if i == len(key_list) - 1:
+                # Convert plain dicts to NestedDict on assignment (mirrors what
+                # __init__ does), so nested attribute access keeps working.
+                if type(value) is dict:
+                    value = NestedDict(value)
                 dict.__setitem__(cur, key, value)
             else:
                 if key in dict.keys(cur):
@@ -84,7 +93,12 @@ class NestedDict(dict):
             key = ".".join([prefix, k]) if prefix is not None else k
             value = new_dict[k]
             if type(value) is dict or type(value) is NestedDict:
-                self.update(value, prefix=key)
+                if value:
+                    self.update(value, prefix=key)
+                else:
+                    # Recursing into an empty mapping would otherwise discard
+                    # the key entirely.
+                    self[key] = NestedDict()
             else:
                 self[key] = value
 
@@ -103,9 +117,10 @@ class NestedDict(dict):
         return ret
 
     def get(self, item, default_value=None):
-        if item in self.keys():
+        try:
             return self[item]
-        return default_value
+        except KeyError:
+            return default_value
 
     def show(self):
         """
@@ -117,11 +132,17 @@ class NestedDict(dict):
 
     def to_dict(self):
         """
-        Return the config as a dict
+        Return the config as a plain (nested) dict, so consumers get standard
+        dict semantics rather than the flattened-dotted-key behavior of
+        NestedDict.keys()/get().
         :return: config dict
         :rtype: dict
         """
-        return self
+        ret = dict()
+        for k in dict.keys(self):
+            v = dict.__getitem__(self, k)
+            ret[k] = v.to_dict() if type(v) is NestedDict else v
+        return ret
 
     def dump(self, path_dump=None):
         """
@@ -267,46 +288,53 @@ def args2config(args):
 def are_configs_same(config_a, config_b, ignored_keys=("load_epoch",)):
     """
     Judge whether two configs are the same.
-    Args:
-        config_a: the first config
-        config_b: the second config
-        ignored_keys: thes keys that will be ignored when comparing
 
-    Returns: True if the two configs are the same, False otherwise.
-
+    :param config_a: the first config
+    :param config_b: the second config
+    :param ignored_keys: keys that will be ignored when comparing
+    :return: True if the two configs are the same, otherwise False
     """
-    config_a, config_b = config_a.to_dict(), config_b.to_dict()
 
-    keys_a = set(config_a.keys())
-    keys_b = set(config_b.keys())
+    def flatten(config, prefix=None):
+        ret = {}
+        raw_keys = list(dict.keys(config))
+        if not raw_keys and prefix is not None:
+            # Keep an explicit empty mapping distinguishable from a missing key.
+            ret[prefix] = {}
+            return ret
+        for key in raw_keys:
+            value = dict.__getitem__(config, key)
+            path = ".".join([prefix, key]) if prefix is not None else key
+            if isinstance(value, dict):
+                ret.update(flatten(value, path))
+            else:
+                ret[path] = value
+        return ret
 
-    # make sure keys_a is always equal or larger than keys_b
-    if len(keys_a) < len(keys_b):
-        config_a, config_b = config_b, config_a
-        keys_a, keys_b = keys_b, keys_a
+    values_a = flatten(config_a)
+    values_b = flatten(config_b)
 
-    extra_keys = keys_a - keys_b
-    if len(extra_keys) > 1:
+    # config_file is metadata (a path) and ignored_keys are ignored by design;
+    # exclude both from the key-set comparison and the value comparison.
+    ignored = set(ignored_keys) | {"config_file"}
+    keys_a = set(values_a) - ignored
+    keys_b = set(values_b) - ignored
+
+    if keys_a != keys_b:
         logging.error(
-            "Different config numbers: %d (Existing) : %d (New)!"
-            % (len(keys_a), len(keys_b))
+            "Different config keys: %d (Existing) : %d (New)! Symmetric diff: %s"
+            % (len(keys_a), len(keys_b), keys_a ^ keys_b)
         )
         return False
-    elif len(extra_keys) == 1 and list(extra_keys)[0] != "config_file":
-        logging.error(
-            "Different config numbers: %d (Existing) : %d (New)!"
-            % (len(keys_a), len(keys_b))
-        )
-        return False
-    else:
-        for i in keys_a & keys_b:
-            _ai = tuple(config_a[i]) if type(config_a[i]) == list else config_a[i]
-            _bi = tuple(config_b[i]) if type(config_b[i]) == list else config_b[i]
-            if _ai != _bi and i not in ignored_keys:
-                logging.error(
-                    "Mismatch in %s: %s (Existing) - %s (New)"
-                    % (str(i), str(config_a[i]), str(config_b[i]))
-                )
-                return False
+
+    for i in keys_a:
+        _ai = tuple(values_a[i]) if type(values_a[i]) is list else values_a[i]
+        _bi = tuple(values_b[i]) if type(values_b[i]) is list else values_b[i]
+        if _ai != _bi:
+            logging.error(
+                "Mismatch in %s: %s (Existing) - %s (New)"
+                % (str(i), str(values_a[i]), str(values_b[i]))
+            )
+            return False
 
     return True

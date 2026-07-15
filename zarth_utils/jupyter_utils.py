@@ -1,5 +1,5 @@
 import pandas as pd
-from IPython.display import display, HTML, Markdown, Latex
+from IPython.display import display, HTML
 
 display(HTML("<style>.container { width:95% !important; }</style>"))
 pd.set_option("display.max_colwidth", None)

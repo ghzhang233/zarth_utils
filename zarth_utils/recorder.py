@@ -20,9 +20,9 @@ from .logger import logging_info
 
 try:
     import wandb
-except ModuleNotFoundError as err:
+except ModuleNotFoundError:
     logging.warning("WandB not installed!")
-except TypeError as err:
+except TypeError:
     logging.warning("WandB not properly installed!")
 
 
@@ -55,6 +55,11 @@ class Recorder:
             shutil.move(
                 self.path_record, self.path_record + ".mv.%s" % get_random_time_stamp()
             )
+
+        # Keep the temp record file open for the lifetime of the recorder so we
+        # do not pay an open()/close() syscall pair per metric. Each write is
+        # flushed, so durability matches the previous append-and-close approach.
+        self.__record_file = open(self.path_temp_record, "a", encoding="utf-8")
 
         if config is not None:
             for k in config.keys():
@@ -93,39 +98,76 @@ class Recorder:
         self.__git_commit = repo.head.object.hexsha
 
     def _export_environment(self):
-        """Export the full Python environment for reproducibility."""
+        """Export the Python environment actually running this code.
+
+        Detection is anchored on the running interpreter (``sys.prefix`` /
+        ``sys.executable``), not the working directory, so the recorded
+        environment is always the one that executed the run:
+
+        1. conda: ``sys.prefix`` contains a conda-meta dir -> ``conda env
+           export`` of that exact prefix (.yml).
+        2. otherwise freeze the interpreter's site-packages (.txt), preferring
+           ``uv pip freeze`` (fast, and works in uv venvs that ship without
+           pip) over ``pip freeze``. Both are pinned to ``sys.executable`` so a
+           stray .venv in the working directory cannot select the wrong env.
+
+        Note: if the project commits its uv.lock / requirements, the exact
+        dependency spec is already reproducible from the git commit this
+        Recorder records; this freeze additionally captures what was actually
+        installed, which can drift from the lock.
+        """
         # Move aside existing files from previous runs
         for suffix in (".yml", ".txt"):
             path = self.path_requirement + suffix
             if os.path.exists(path):
                 shutil.move(path, path + ".mv.%s" % get_random_time_stamp())
 
+        # 1. conda environment (detected from the running interpreter).
         path_conda = shutil.which("conda")
-        if path_conda:
-            env_name = os.path.basename(sys.prefix)
-            self.path_requirement += ".yml"
+        if path_conda and os.path.isdir(os.path.join(sys.prefix, "conda-meta")):
+            path_yml = self.path_requirement + ".yml"
             try:
                 subprocess.run(
-                    [path_conda, "env", "export", "--name", env_name,
-                     "--file", self.path_requirement],
-                    check=True, capture_output=True,
+                    [
+                        path_conda,
+                        "env",
+                        "export",
+                        "--prefix",
+                        sys.prefix,
+                        "--file",
+                        path_yml,
+                    ],
+                    check=True,
+                    capture_output=True,
                 )
+                self.path_requirement = path_yml
                 return
             except (subprocess.CalledProcessError, OSError) as e:
                 logging.warning("conda env export failed: %s", e)
-                self.path_requirement = self.path_requirement[:-4]
 
-        # Only used when conda is genuinely unavailable (pure pip/venv setup)
-        self.path_requirement += ".txt"
-        try:
-            result = subprocess.run(
-                [sys.executable, "-m", "pip", "freeze"],
-                capture_output=True, text=True, check=True,
-            )
-            with open(self.path_requirement, "w", encoding="utf-8") as f:
-                f.write(result.stdout)
-        except (subprocess.CalledProcessError, OSError) as e:
-            logging.warning("pip freeze failed: %s. Environment not recorded.", e)
+        # 2. Freeze the interpreter running this code. Prefer uv (works in
+        #    pip-less uv venvs); pin to sys.executable so cwd cannot mislead it.
+        path_txt = self.path_requirement + ".txt"
+        path_uv = shutil.which("uv")
+        freeze_cmds = []
+        if path_uv:
+            freeze_cmds.append([path_uv, "pip", "freeze", "--python", sys.executable])
+        freeze_cmds.append([sys.executable, "-m", "pip", "freeze"])
+        for cmd in freeze_cmds:
+            try:
+                result = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                with open(path_txt, "w", encoding="utf-8") as f:
+                    f.write(result.stdout)
+                self.path_requirement = path_txt
+                return
+            except (subprocess.CalledProcessError, OSError) as e:
+                logging.warning("%s failed: %s", " ".join(cmd[:2]), e)
+        logging.warning("Environment not recorded.")
 
     def write_record(self, line):
         """
@@ -133,8 +175,17 @@ class Recorder:
         :param line: the content to be write
         :type line: str
         """
-        with open(self.path_temp_record, "a", encoding="utf-8") as fin:
-            fin.write(line + "\n")
+        self.__record_file.write(line + "\n")
+        self.__record_file.flush()
+
+    def __del__(self):
+        # Release the temp file handle even if end_recording() was never called
+        # (e.g. the run crashed or errored out mid-way).
+        try:
+            if not self.__record_file.closed:
+                self.__record_file.close()
+        except AttributeError:
+            pass  # __init__ failed before the handle was opened
 
     def keys(self):
         return self.__record.keys()
@@ -153,13 +204,13 @@ class Recorder:
         Set result[key] = value
         """
         assert not self.__ending
-        assert key not in self.__record.keys()
+        assert key not in self.__record
         self.__record[key] = value
         self.write_record(json.dumps({key: value}))
 
     def add(self, key, value, epoch=None, step=None):
         if self.use_wandb:
-            wandb.log({key: value}, step=step or epoch)
+            wandb.log({key: value}, step=step if step is not None else epoch)
         if step is not None:
             key = "step_%d-%s" % (step, key)
         if epoch is not None:
@@ -199,6 +250,7 @@ class Recorder:
         self.__setitem__("meta_data.end_time", get_datetime())
         self.__ending = True
         self.write_record("\n$END$\n")
+        self.__record_file.close()
 
         shutil.move(self.path_temp_record, self.path_record)
         os.chmod(self.path_record, stat.S_IREAD)
@@ -249,17 +301,20 @@ def load_result(path_record, return_type="dict"):
     :rtype: dict, bool
     """
     ret = dict()
+    ended = False
     with open(path_record, "r", encoding="utf-8") as fin:
         ret["path"] = path_record
-        for line in fin.readlines():
-            if line.strip() == "$END$":
-                return ret, True
-            if len(line.strip().split()) == 0:
+        for line in fin:
+            stripped = line.strip()
+            if stripped == "$END$":
+                ended = True
+                break
+            if not stripped:
                 continue
             ret.update(json.loads(line))
     if return_type == "dataframe":
         ret = pd.DataFrame(pd.Series(ret)).transpose()
-    return ret, False
+    return ret, ended
 
 
 def collect_results(
@@ -274,41 +329,40 @@ def collect_results(
     :return: all ended result records
     :rtype: pd.DataFrame
     """
+    dir_results = os.path.realpath(os.fspath(dir_results))
     assert os.path.exists(dir_results)
     path_pickled_results = os.path.join(dir_results, pickled_filename)
     if os.path.exists(path_pickled_results):
         data = joblib.load(path_pickled_results)
-        already_collect_list = data["path"].values
+        already_collected = {os.path.realpath(path) for path in data["path"].values}
     else:
         data = pd.DataFrame()
-        already_collect_list = []
+        already_collected = set()
 
-    updated = False
     to_be_read = []
     for path, dir_list, file_list in os.walk(dir_results):
         for file_name in file_list:
-            file_path = os.path.join(path, file_name)
+            file_path = os.path.realpath(os.path.join(path, file_name))
             if not os.path.isdir(file_path) and file_path.endswith(".result"):
-                if file_path not in already_collect_list:
+                if file_path not in already_collected:
                     if collect_condition_func is None or collect_condition_func(
                         file_path
                     ):
                         to_be_read.append(file_path)
     print("Got %d to be read." % len(to_be_read))
 
-    new_data = list()
+    new_records = list()
     for file_path in tqdm(to_be_read):
         try:
             result, ended = load_result(file_path)
             if ended:
-                new_data.append(pd.DataFrame(pd.Series(result)).transpose())
-                updated = True
+                new_records.append(result)
         except JSONDecodeError:
             print("Collection Failed at %s" % file_path)
-    print("Got %d new." % len(new_data))
+    print("Got %d new." % len(new_records))
 
-    if updated:
-        new_data = pd.concat(new_data, axis=0)
+    if new_records:
+        new_data = pd.DataFrame(new_records)
         data = pd.concat([data, new_data], axis=0)
         joblib.dump(data, path_pickled_results)
     return data.copy()
@@ -351,20 +405,32 @@ def get_max_epoch(data):
 
 
 def get_recorded_metrics(data):
-    return set([c.split("-")[-1] for c in data.columns if c.startswith("epoch_0-")])
+    metrics = set()
+    for column in data.columns:
+        if not column.startswith("epoch_") or "-" not in column:
+            continue
+        epoch_part, metric = column.split("-", 1)
+        try:
+            int(epoch_part[len("epoch_") :])
+        except ValueError:
+            continue
+        metrics.add(metric)
+    return metrics
 
 
 def get_trajectory(data, metric, filters=None, max_epoch=None):
     data_filtered = data[filters] if filters is not None else data
     assert len(data_filtered) == 1, "%d Files Located" % len(data_filtered)
     data_filtered = data_filtered.dropna(axis=1)
-    max_epoch = get_max_epoch(data_filtered) if max_epoch is None else max_epoch
 
     x, y = [], []
     for c in data_filtered.columns:
-        if c.startswith("epoch_") and c.endswith(metric):
-            epoch = int(c.split("-")[0].split("_")[1])
-            if epoch > max_epoch:
+        if not c.startswith("epoch_") or "-" not in c:
+            continue
+        epoch_part, recorded_metric = c.split("-", 1)
+        if recorded_metric == metric:
+            epoch = int(epoch_part[len("epoch_") :])
+            if max_epoch is not None and epoch > max_epoch:
                 continue
             v = data_filtered[c].values[0]
             if (type(v) in [str]) or (not np.isnan(v) and not np.isinf(v)):
@@ -373,10 +439,13 @@ def get_trajectory(data, metric, filters=None, max_epoch=None):
             else:
                 break
 
-    assert len(x) == max_epoch, "%d != %d" % (len(x), max_epoch)
     order = sorted(list(range(len(x))), key=lambda i: x[i])
     x = [x[i] for i in order]
     y = [y[i] for i in order]
+    assert x, "No trajectory found for metric %s" % metric
+    max_epoch = x[-1] if max_epoch is None else max_epoch
+    expected_epochs = list(range(x[0], max_epoch + 1))
+    assert x == expected_epochs, "%s != %s" % (x, expected_epochs)
     return x, y
 
 
@@ -412,11 +481,11 @@ def get_informative_columns(data, config_path):
 
 def get_columns_group_by(data, config_path, exclude_key=("exp_name", "random_seed")):
     ret = []
-    config = Config(default_config_file=config_path)
+    config = Config(default_config_file=config_path, use_argparse=False)
     for k in config.keys():
         if (
             k not in exclude_key
-            and len(set([(tuple(i) if type(i) == list else i) for i in data[k].values]))
+            and len(set([(tuple(i) if type(i) is list else i) for i in data[k].values]))
             != 1
         ):
             ret.append(k)
@@ -459,6 +528,15 @@ def simple_read_results_pipeline(
         columns4group = columns_diff
 
     assert columns4group is not None, "Group Keys Unprovided!"
+
+    if not columns4group:
+        grouped_values = {}
+        for column in columns4show:
+            grouped_values[column] = filtered_data[column].mean()
+            grouped_values[column + "_std"] = filtered_data[column].std()
+            grouped_values[column + "_count"] = filtered_data[column].count()
+        grouped_data = pd.DataFrame([grouped_values])
+        return all_data, filtered_data, grouped_data
 
     grouped_data_mean = pd.DataFrame(
         filtered_data[columns4group + columns4show].groupby(by=columns4group).mean()

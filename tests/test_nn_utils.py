@@ -1,12 +1,17 @@
-import numpy as np
+import os
+import shutil
+import tempfile
 from unittest import TestCase
 
+import numpy as np
+
 from zarth_utils.nn_utils import (
+    EarlyStoppingManager,
+    get_all_paths,
+    get_classical_metrics,
+    random_split,
     set_random_seed,
     to_categorical,
-    random_split,
-    get_all_paths,
-    EarlyStoppingManager,
 )
 
 
@@ -74,7 +79,6 @@ class TestRandomSplit(TestCase):
 
 class TestGetAllPaths(TestCase):
     def test_returns_expected_keys(self):
-        import tempfile, shutil
         tmpdir = tempfile.mkdtemp()
         try:
             paths = get_all_paths(tmpdir)
@@ -87,7 +91,6 @@ class TestGetAllPaths(TestCase):
             shutil.rmtree(tmpdir)
 
     def test_creates_directory(self):
-        import tempfile, os, shutil
         tmpdir = tempfile.mkdtemp()
         new_dir = os.path.join(tmpdir, "new_exp")
         try:
@@ -99,7 +102,6 @@ class TestGetAllPaths(TestCase):
 
 class TestEarlyStoppingManager(TestCase):
     def test_get_best_score_greater_is_better(self):
-        import tempfile
         manager = EarlyStoppingManager(
             path_best_ckpt=tempfile.mktemp(),
             max_no_improvement=3,
@@ -112,7 +114,6 @@ class TestEarlyStoppingManager(TestCase):
         self.assertAlmostEqual(manager.get_best_score(), 0.95)
 
     def test_get_best_score_less_is_better(self):
-        import tempfile
         manager = EarlyStoppingManager(
             path_best_ckpt=tempfile.mktemp(),
             max_no_improvement=3,
@@ -123,3 +124,13 @@ class TestEarlyStoppingManager(TestCase):
         # get_best_score should return best_score * (-1) = 0.3
         manager.best_score = -0.3  # stored as 0.3 * (-1)
         self.assertAlmostEqual(manager.get_best_score(), 0.3)
+
+
+class TestGetClassicalMetrics(TestCase):
+    def test_rejects_non_zero_one_binary_labels(self):
+        y_true = np.array([1, 1, 2, 2])
+        y_pred = np.array([1, 1, 1, 1])
+        y_prob = np.array([0.1, 0.2, 0.8, 0.9])
+
+        with self.assertRaisesRegex(ValueError, "labels in"):
+            get_classical_metrics(y_true, y_pred, y_prob)

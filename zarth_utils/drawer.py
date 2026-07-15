@@ -1,7 +1,7 @@
 import os
 import numpy as np
 
-from matplotlib.pyplot import figure
+import matplotlib.pyplot as plt
 
 from .general_utils import get_random_time_stamp, makedir_if_not_exist
 
@@ -32,8 +32,9 @@ class Drawer:
         self.num_col = num_col
         unit_row_length = unit_length if unit_row_length is None else unit_row_length
         unit_col_length = unit_length if unit_col_length is None else unit_col_length
-        self.figure = figure(
-            figsize=(num_col * unit_row_length, num_row * unit_col_length)
+        # figsize is (width, height): columns drive width, rows drive height.
+        self.figure = plt.figure(
+            figsize=(num_col * unit_col_length, num_row * unit_row_length)
         )
 
     def add_one_empty_axes(
@@ -140,18 +141,23 @@ class Drawer:
 
         format_generator = self.get_format(use_marker)
         for i, yi in enumerate(y):
-            if len(x) == len(y) and type(x[0]) in (list, np.ndarray):
+            per_series = len(x) > 0 and isinstance(x[0], (list, tuple, np.ndarray))
+            if per_series and len(x) == len(y):
                 xi = x[i]
-            elif len(x) == len(y[0]) and type(x[0]) not in (list, np.ndarray):
+            elif not per_series and len(x) == len(y[0]):
                 xi = x
             else:
-                raise ValueError("x shape does not match y: len(x)=%d, len(y)=%d" % (len(x), len(y)))
+                raise ValueError(
+                    "x shape does not match y: len(x)=%d, len(y)=%d" % (len(x), len(y))
+                )
 
             if smooth != 0:
                 yi_smoothed = []
                 for j, yij in enumerate(yi):
-                    _r = min(j + smooth, len(yi) - 1)
+                    # Symmetric inclusive window [j-smooth, j+smooth]; the slice
+                    # always contains j itself, so the denominator is never 0.
                     _l = max(j - smooth, 0)
+                    _r = min(j + smooth + 1, len(yi))
                     yij = sum(yi[_l:_r]) / (_r - _l)
                     yi_smoothed.append(yij)
                 yi = yi_smoothed
@@ -187,7 +193,9 @@ class Drawer:
 
     def show(self):
         """
-        To show the figure.
+        To show this figure. Note that displaying requires an interactive
+        backend; under a non-interactive backend (e.g. Agg) matplotlib cannot
+        render to screen and will warn.
         """
         self.figure.show()
 
@@ -198,7 +206,7 @@ class Drawer:
         :type fname: str
         """
         if fname is None:
-            fname = get_random_time_stamp()
+            fname = get_random_time_stamp() + ".png"
         makedir_if_not_exist(dir_figures)
         self.figure.savefig(os.path.join(dir_figures, fname), bbox_inches="tight")
 
@@ -207,6 +215,13 @@ class Drawer:
         Clear the figure.
         """
         self.figure.clf()
+
+    def close(self):
+        """
+        Close the figure and release it from pyplot's global registry. Call this
+        when creating many Drawers in a loop to avoid leaking figures/memory.
+        """
+        plt.close(self.figure)
 
     @staticmethod
     def get_format(use_marker=False):

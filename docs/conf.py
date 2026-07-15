@@ -6,31 +6,30 @@
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
 
-project = 'zarth_utils'
-copyright = '2023, Guanhua'
-author = 'Guanhua'
+project = "zarth_utils"
+copyright = "2023, Guanhua"
+author = "Guanhua"
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
 
 extensions = [
-    'sphinx.ext.autodoc',  # pull doc from docstrings
-    'sphinx.ext.intersphinx',  # link to other projects
-    'sphinx.ext.todo',  # support TODOs
-    'sphinx.ext.ifconfig',  # include stuff based on configuration
-    'sphinx.ext.viewcode',  # add source code
-    'myst_parser',  # add MD files
+    "sphinx.ext.autodoc",  # pull doc from docstrings
+    "sphinx.ext.intersphinx",  # link to other projects
+    "sphinx.ext.todo",  # support TODOs
+    "sphinx.ext.ifconfig",  # include stuff based on configuration
+    "sphinx.ext.viewcode",  # add source code
+    "myst_parser",  # add MD files
     # 'sphinxcontrib.napoleon'  # Google style doc
 ]
 
-templates_path = ['_templates']
-exclude_patterns = ['_build', 'Thumbs.db', '.DS_Store']
-pygments_style = 'sphinx'
-
+templates_path = ["_templates"]
+exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
+pygments_style = "sphinx"
 
 
 # -- Options for HTML output -------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#options-for-html-output
 
-html_theme = 'sphinx_rtd_theme'
-html_static_path = ['_static']
+html_theme = "sphinx_rtd_theme"
+html_static_path = []

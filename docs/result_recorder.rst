@@ -1,7 +1,7 @@
-result_recorder
+recorder
 =======================================
 
-.. automodule:: zarth_utils.result_recorder
+.. automodule:: zarth_utils.recorder
    :members:
    :undoc-members:
    :show-inheritance:

@@ -48,7 +48,7 @@ def process_sentence(
     if lower:
         s = s.lower()
     if remove_number:
-        s = re.sub(r"\d +", "", s)
+        s = re.sub(r"\d+", "", s)
     if remove_punctuation:
         s = "".join(c for c in s if c not in string.punctuation)
     s = " ".join(s.split())
@@ -56,7 +56,8 @@ def process_sentence(
     if tokenize or remove_stop or stem or lemmatize:
         s = word_tokenize(s)
         if remove_stop:
-            s = [w for w in s if w not in stopwords.words("english")]
+            stops = set(stopwords.words("english"))
+            s = [w for w in s if w not in stops]
         if stem:
             stemmer = PorterStemmer()
             s = [stemmer.stem(w) for w in s]
